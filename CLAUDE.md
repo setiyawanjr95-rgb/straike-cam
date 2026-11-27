@@ -63,5 +63,6 @@ Semua kode ada di `app/src/main/java/id/straikcam/`. UI memakai View + ViewBindi
 ## Cara kerja yang diharapkan
 
 - Ubah kode, commit dengan pesan bahasa Indonesia, push ke `main`, tunggu GitHub Actions, lalu beri bento link APK dari halaman Releases.
+- **Sementara (sejak 27 Nov 2026): kuota GitHub habis, jangan push.** Commit di lokal saja, build dengan `scripts/build-lokal.sh` (hasil di `dist/StraikCam-0.1.<N>.apk`, N = rilis terakhir + jumlah commit sesudahnya), lalu beri bento path APK-nya. Saat kembali ke GitHub Actions, pastikan `run_number` lebih besar dari N lokal terakhir (tambah offset di workflow) supaya APK baru tidak dianggap downgrade.
 - Karena belum ada test, baca ulang alur thread (main, video, audio) sebelum mengubah `ClipRecorder`, `AudioEngine`, atau `VideoEngine`.
 - Teks yang dilihat pengguna (layar, notifikasi, toast) dalam bahasa Indonesia.

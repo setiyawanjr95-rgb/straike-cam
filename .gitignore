@@ -6,3 +6,4 @@ local.properties
 .DS_Store
 # Vosk model is downloaded at build time
 app/src/main/assets/model/
+dist/
