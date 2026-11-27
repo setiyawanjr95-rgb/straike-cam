@@ -24,7 +24,7 @@ Semua kode ada di `app/src/main/java/id/straikcam/`. UI memakai View + ViewBindi
 
 | File | Tugas |
 | --- | --- |
-| `MainActivity.kt` | Tombol SIAGA, izin, pilihan resolusi/fps (hanya yang didukung HP), centang pre-roll/nada/getar, tombol "Coba nada" dan "Atur penghemat baterai". |
+| `MainActivity.kt` | Tombol SIAGA, izin, tombol pilih Ukuran (UHD/FHD/HD), FPS, dan Lensa ala kamera bawaan (hanya yang didukung HP), centang pre-roll/nada/getar, tombol "Coba nada" dan "Atur penghemat baterai". |
 | `StandbyService.kt` | Foreground service bertipe `camera|microphone`. Mengatur siklus siaga → rekam → simpan → siaga, auto-stop 5 menit, cooldown 2 detik, wake lock, notifikasi dengan tombol "Stop rekam" dan "Matikan siaga", arah video. |
 | `AudioEngine.kt` | **Satu-satunya** pemakai mikrofon: `AudioRecord` 48 kHz mono. Tiap 100 ms data di-downsample ke 16 kHz untuk Vosk, dan (saat video di-encode) dikirim ke encoder AAC untuk suara video. |
 | `VideoEngine.kt` | Camera2 → `MediaCodec` H.264 lewat input surface. Keyframe tiap 1 detik. Stabilisasi video dinyalakan kalau tersedia. |

@@ -14,9 +14,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -161,83 +158,91 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    /** Fills the resolution / fps pickers with only what this phone can record. */
+    /** Fills the size / fps / lens chips with only what this phone can record (like the stock camera). */
     private fun setupQualityPickers() {
         support = try {
             CameraSupport(this, LensPrefs.ultraWide(this))
         } catch (e: Exception) {
             null
         }
-        val wideOk = support?.ultraWideAvailable == true
-        binding.spinLens.adapter = adapter(if (wideOk) listOf("1x (utama)", "0.5x (ultra wide)") else listOf("1x (utama)"))
-        binding.spinLens.setSelection(if (wideOk && LensPrefs.ultraWide(this)) 1 else 0)
-        binding.spinLens.onItemSelectedListener = onSelect { pos ->
-            val wide = pos == 1
-            if (wide != (wideOk && LensPrefs.ultraWide(this))) {
-                LensPrefs.setUltraWide(this, wide)
-                setupQualityPickers()
-            }
-        }
-        heights = support?.supportedHeights()?.ifEmpty { null } ?: listOf(720, 1080)
+        heights = (support?.supportedHeights()?.ifEmpty { null } ?: listOf(720, 1080)).sortedDescending()
         val savedHeight = VideoPrefs.height(this)
-        val heightIndex = heights.indexOf(savedHeight).takeIf { it >= 0 } ?: heights.indexOf(1080).coerceAtLeast(0)
-        binding.spinResolution.adapter = adapter(heights.map { CameraSupport.label(it) })
-        binding.spinResolution.setSelection(heightIndex)
-        binding.spinResolution.onItemSelectedListener = onSelect { pos ->
-            val h = heights[pos]
-            VideoPrefs.setHeight(this, h)
-            refreshFps(h)
+        val height = savedHeight.takeIf { it in heights } ?: 1080.takeIf { it in heights } ?: heights.first()
+        VideoPrefs.setHeight(this, height)
+        fillChips(binding.chipsResolution, heights.map { sizeName(it) }, heights.indexOf(height)) { pos ->
+            VideoPrefs.setHeight(this, heights[pos])
+            setupQualityPickers()
         }
-        refreshFps(heights[heightIndex])
+
+        fpsOptions = listOf(60, 30).filter { it == 30 || support?.supports(height, it) == true }
+        val fps = VideoPrefs.fps(this).takeIf { it in fpsOptions } ?: 30
+        VideoPrefs.setFps(this, fps)
+        fillChips(binding.chipsFps, fpsOptions.map { "$it" }, fpsOptions.indexOf(fps)) { pos ->
+            VideoPrefs.setFps(this, fpsOptions[pos])
+            setupQualityPickers()
+        }
+
+        val wideOk = support?.ultraWideAvailable == true
+        val wide = wideOk && LensPrefs.ultraWide(this)
+        fillChips(binding.chipsLens, if (wideOk) listOf("0.5×", "1×") else listOf("1×"), if (wide) 0 else if (wideOk) 1 else 0) { pos ->
+            LensPrefs.setUltraWide(this, wideOk && pos == 0)
+            setupQualityPickers()
+        }
+
+        refreshQualityHint(height, fps)
         binding.camInfo.text = support?.report() ?: "Kamera tidak terbaca"
     }
 
-    private fun refreshFps(height: Int) {
-        fpsOptions = listOf(30, 60).filter { it == 30 || support?.supports(height, it) == true }
-        val fpsLabels = fpsOptions.map {
-            if (it == 60 && support?.cameraConfirms(height, 60) != true) "60 fps (uji coba)" else "$it fps"
-        }
-        val saved = VideoPrefs.fps(this)
-        val index = fpsOptions.indexOf(saved).takeIf { it >= 0 } ?: 0
-        binding.spinFps.adapter = adapter(fpsLabels)
-        binding.spinFps.setSelection(index)
-        VideoPrefs.setFps(this, fpsOptions[index])
-        binding.spinFps.onItemSelectedListener = onSelect { pos ->
-            VideoPrefs.setFps(this, fpsOptions[pos])
-            refreshQualityHint(height, fpsOptions[pos])
-        }
-        refreshQualityHint(height, fpsOptions[index])
+    private fun sizeName(height: Int) = when (height) {
+        2160 -> "UHD"
+        1080 -> "FHD"
+        else -> "HD"
     }
 
-    /** Shows the bitrate taken from the phone's own camera app for this setting. */
+    /** One row of pill buttons; the selected one is highlighted like the stock camera app. */
+    private fun fillChips(group: ViewGroup, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        group.removeAllViews()
+        val accent = ContextCompat.getColor(this, R.color.accent)
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            val chip = TextView(this).apply {
+                text = label
+                gravity = android.view.Gravity.CENTER
+                textSize = 16f
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(if (on) accent else Color.WHITE)
+                background = if (on) ContextCompat.getDrawable(context, R.drawable.bg_chip_on) else null
+                isEnabled = group.isEnabled
+                setOnClickListener { if (!on) onPick(i) }
+            }
+            val lp = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            lp.marginEnd = (4 * resources.displayMetrics.density).toInt()
+            group.addView(chip, lp)
+        }
+        // Fewer options than the widest row: keep chips the same width by padding with empty space.
+        repeat(3 - labels.size) {
+            group.addView(View(this), android.widget.LinearLayout.LayoutParams(0, 1, 1f))
+        }
+    }
+
+    /** Describes the pick like the stock camera, plus the bitrate taken from the phone's own camera profile. */
     private fun refreshQualityHint(height: Int, fps: Int) {
+        val name = when (height) {
+            2160 -> "Ultra HD (4K)"
+            1080 -> "Full HD"
+            else -> "HD"
+        }
+        val motion = if (fps >= 60) "frame rate halus" else "frame rate standar"
         val s = support
         if (s == null) {
-            binding.qualityHint.text = ""
+            binding.qualityHint.text = "Resolusi $name dengan $motion."
             return
         }
-        val stock = s.stockProfile(height)
+        val trial = if (fps >= 60 && !s.cameraConfirms(height, 60)) " 60 fps masih uji coba di HP ini." else ""
         val cap = if (Prefs.preRoll(this)) StandbyService.PRE_ROLL_MAX_BITRATE else Int.MAX_VALUE
         val mbps = s.videoBitrate(height, s.effectiveFps(fps), cap) / 1_000_000
-        binding.qualityHint.text = if (stock != null) {
-            "Ikut kamera bawaan HP: $mbps Mbps, H.264 High, olahan gambar bawaan."
-        } else {
-            "Profil kamera bawaan tidak terbaca, pakai $mbps Mbps."
-        }
-    }
-
-    private fun adapter(items: List<String>) =
-        object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                super.getView(position, convertView, parent).also { (it as TextView).setTextColor(Color.WHITE) }
-
-            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
-                super.getDropDownView(position, convertView, parent).also { (it as TextView).setTextColor(Color.WHITE) }
-        }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-
-    private fun onSelect(action: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
-        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = action(position)
-        override fun onNothingSelected(parent: AdapterView<*>?) {}
+        val source = if (s.stockProfile(height) != null) "ikut kamera bawaan" else "profil bawaan tidak terbaca"
+        binding.qualityHint.text = "Resolusi $name dengan $motion. $mbps Mbps, $source.$trial"
     }
 
     private var pulse: android.animation.ObjectAnimator? = null
@@ -270,8 +275,9 @@ class MainActivity : ComponentActivity() {
         updatePulse(status.mode)
 
         val editable = status.mode == Mode.OFF || status.mode == Mode.ERROR
-        listOf<View>(binding.spinLens, binding.spinResolution, binding.spinFps, binding.chkPreRoll, binding.chkStabilize).forEach {
+        listOf<View>(binding.chipsLens, binding.chipsResolution, binding.chipsFps, binding.chkPreRoll, binding.chkStabilize).forEach {
             it.isEnabled = editable
+            if (it is ViewGroup) for (i in 0 until it.childCount) it.getChildAt(i).isEnabled = editable
             it.alpha = if (editable) 1f else 0.4f
         }
         binding.settingsNote.visibility = if (editable) View.GONE else View.VISIBLE
