@@ -209,6 +209,14 @@ class CameraSupport(context: Context, wide: Boolean = false) {
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val hs = map?.highSpeedVideoFpsRanges?.joinToString(" ") { "[${it.lower}-${it.upper}]" }
         append("High-speed: ").append(if (hs.isNullOrEmpty()) "tidak ada" else hs)
+        val hsSizes = runCatching { map?.highSpeedVideoSizes }.getOrNull()
+        if (!hsSizes.isNullOrEmpty()) {
+            for (s in hsSizes.sortedByDescending { it.width * it.height }) {
+                val r = runCatching { map?.getHighSpeedVideoFpsRangesFor(s) }.getOrNull()
+                    ?.joinToString(" ") { "[${it.lower}-${it.upper}]" } ?: "-"
+                append("\n  ${s.width}x${s.height}: $r")
+            }
+        }
     }
 
     private fun encoderSupports(size: Size, fps: Int): Boolean {
