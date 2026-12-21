@@ -122,7 +122,7 @@ class ClipRecorder(
 
     private fun tryStart() {
         if (state != State.PENDING) return
-        val vf = videoFormat ?: return
+        val vf = videoFormat ?: run { giveUpIfLate(); return }
         // Give the audio encoder up to 2 s to report its format, then go without sound.
         if (audioFormat == null && latestUs - triggerUs < 2_000_000L) return
 
@@ -136,7 +136,7 @@ class ClipRecorder(
             }
         }
         if (startIndex < 0) startIndex = firstKey
-        if (startIndex < 0) return // wait for the first key frame
+        if (startIndex < 0) { giveUpIfLate(); return } // wait for the first key frame
 
         val af = audioFormat
         val startPts = buffer.elementAt(startIndex).ptsUs
@@ -163,6 +163,13 @@ class ClipRecorder(
             }
             for (s in snapshot) write(s)
         }
+    }
+
+    /** The camera never delivered a key frame: stop waiting so the app can report it and listen again. */
+    private fun giveUpIfLate() {
+        if (latestUs - triggerUs < PENDING_TIMEOUT_US) return
+        state = State.IDLE
+        post(false, "Kamera tidak mengirim gambar, rekaman dibatalkan")
     }
 
     private fun open(vf: MediaFormat, af: MediaFormat?, orientation: Int) {
@@ -247,5 +254,9 @@ class ClipRecorder(
 
     private fun post(saved: Boolean, message: String) {
         main.post { onFinished(saved, message) }
+    }
+
+    private companion object {
+        const val PENDING_TIMEOUT_US = 8_000_000L
     }
 }

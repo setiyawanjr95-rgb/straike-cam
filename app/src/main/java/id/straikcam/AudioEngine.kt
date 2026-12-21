@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.nio.ByteBuffer
@@ -28,6 +29,21 @@ class AudioEngine(
 ) {
     @Volatile private var running = false
     @Volatile var encodeAudio = false
+
+    // --- diagnosis, read by the service watchdog ---
+    @Volatile private var lastReadMs = 0L
+    @Volatile private var silenced = false
+    @Volatile private var peak = 0
+    @Volatile private var procMaxMs = 0L
+
+    /** One line: is the mic alive, how loud, and can the recognizer keep up (must stay well under 100 ms). */
+    fun statsText(): String {
+        val age = if (lastReadMs == 0L) 0L else SystemClock.elapsedRealtime() - lastReadMs
+        val proc = procMaxMs
+        procMaxMs = 0
+        return "mic ${if (age > 3000) "MACET ${age / 1000}s" else if (silenced) "DIBISUKAN SISTEM" else "ok"}, " +
+            "volume $peak, Vosk $proc ms/100"
+    }
 
     private var thread: Thread? = null
     private val main = Handler(Looper.getMainLooper())
@@ -68,6 +84,8 @@ class AudioEngine(
         var queued = 0L
 
         record.startRecording()
+        lastReadMs = SystemClock.elapsedRealtime()
+        var chunks = 0
         try {
             while (running) {
                 val n = record.read(chunk, 0, chunk.size)
@@ -77,6 +95,14 @@ class AudioEngine(
                 }
                 if (n == 0) continue
                 val endUs = clockUs()
+                lastReadMs = SystemClock.elapsedRealtime()
+                if (++chunks % 10 == 0) {
+                    silenced = runCatching { record.activeRecordingConfiguration?.isClientSilenced == true }.getOrDefault(false)
+                }
+                var pk = 0
+                for (i in 0 until n) { val a = Math.abs(chunk[i].toInt()); if (a > pk) pk = a }
+                peak = pk
+                val t0 = SystemClock.elapsedRealtime()
 
                 // 48 kHz -> 16 kHz for the recognizer.
                 val m = n / 3
@@ -88,6 +114,7 @@ class AudioEngine(
                 } else {
                     Words.find(recognizer.partialResult, "partial")
                 }
+                procMaxMs = maxOf(procMaxMs, SystemClock.elapsedRealtime() - t0)
                 if (word != null) main.post { onWord(word) }
 
                 if (encodeAudio) {

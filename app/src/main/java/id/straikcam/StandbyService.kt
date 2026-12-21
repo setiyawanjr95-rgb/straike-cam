@@ -40,6 +40,24 @@ class StandbyService : Service() {
     private var qualityLabel = ""
     private var lastStopAt = 0L
     private var deviceDegrees = 0
+    private var statusText = ""
+    private var restarts = 0
+
+    // Every few seconds: show what the camera and mic really deliver, and reopen the camera if frames stopped.
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val vid = video
+            if (vid != null && (preRoll || recording) && vid.frameAgeMs() > STALL_MS) {
+                restarts++
+                vid.restart()
+            }
+            val diag = listOfNotNull(vid?.statsText, audio?.statsText(), if (restarts > 0) "kamera dibuka ulang ${restarts}x" else null)
+                .joinToString("\n")
+            if (statusText.isNotEmpty()) updateNotification("$statusText\n$diag", recordingNow = recording)
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
 
     private var model: Model? = null
     private var support: CameraSupport? = null
@@ -131,6 +149,7 @@ class StandbyService : Service() {
         }.also { if (it.canDetectOrientation()) it.enable() }
 
         showStandby(standbyText())
+        handler.postDelayed(watchdog, WATCHDOG_MS)
     }
 
     private fun standbyText(): String {
@@ -160,6 +179,7 @@ class StandbyService : Service() {
         handler.postDelayed(autoStop, AUTO_STOP_MS)
         val text = "MEREKAM $qualityLabel... bilang \"stop\" untuk berhenti"
         AppState.set(Mode.RECORDING, text)
+        statusText = text
         updateNotification(text, recordingNow = true)
     }
 
@@ -178,7 +198,12 @@ class StandbyService : Service() {
 
     private fun onClipFinished(saved: Boolean, message: String) {
         if (!running) return
-        if (!saved) feedback.warning()
+        if (!saved) {
+            feedback.warning()
+            // The clip never started or failed while the service still thinks it is recording:
+            // reset, otherwise "straik" would be ignored until "stop" or the 5 minute auto-stop.
+            if (recording) stopRecording()
+        }
         showStandby("$message. ${standbyText()}")
     }
 
@@ -191,6 +216,7 @@ class StandbyService : Service() {
 
     private fun showStandby(message: String) {
         AppState.set(Mode.STANDBY, message)
+        statusText = message
         updateNotification(message, recordingNow = false)
     }
 
@@ -205,6 +231,7 @@ class StandbyService : Service() {
         if (recording) stopRecording()
         running = false
         handler.removeCallbacks(autoStop)
+        handler.removeCallbacks(watchdog)
         orientation?.disable()
         orientation = null
         audio?.stop()
@@ -271,6 +298,8 @@ class StandbyService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val AUTO_STOP_MS = 5 * 60 * 1000L
         private const val COOLDOWN_MS = 2000L
+        private const val WATCHDOG_MS = 5000L
+        private const val STALL_MS = 6000L
         private const val MAX_STANDBY_MS = 12 * 60 * 60 * 1000L
     }
 }

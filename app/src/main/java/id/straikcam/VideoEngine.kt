@@ -6,7 +6,9 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaCodec
@@ -15,6 +17,7 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import android.util.Range
 import android.view.Surface
 import java.util.concurrent.Executor
@@ -56,6 +59,56 @@ class VideoEngine(
      * so the first video frame decides how to convert.
      */
     fun nowUs(): Long = SystemClock.elapsedRealtimeNanos() / 1000
+
+    // --- diagnosis: what the camera/encoder really deliver (read by the service watchdog) ---
+    @Volatile private var lastFrameMs = 0L
+    @Volatile var statsText = "menunggu frame..."
+        private set
+    @Volatile private var sensorMs = 0f
+    @Volatile private var stabMode = -1
+    @Volatile private var captureFailed = 0
+    @Volatile private var appliedRange = ""
+    private var statFrames = 0
+    private var statStartMs = 0L
+    private var statMaxGapMs = 0L
+    private var lastLogFrameMs = 0L
+
+    /** Milliseconds since the last encoded frame came out (0 while the camera is not running). */
+    fun frameAgeMs(): Long = if (!running || lastFrameMs == 0L) 0L else SystemClock.elapsedRealtime() - lastFrameMs
+
+    /** Closes and reopens the camera + encoder (used when frames stopped coming). */
+    fun restart() = handler.post {
+        close()
+        try { open() } catch (e: Exception) { close(); onError("Kamera gagal dibuka ulang: ${e.message}") }
+    }
+
+    private fun onFrameOut() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastLogFrameMs != 0L) statMaxGapMs = maxOf(statMaxGapMs, now - lastLogFrameMs)
+        lastLogFrameMs = now
+        lastFrameMs = now
+        if (statStartMs == 0L) statStartMs = now
+        statFrames++
+        val span = now - statStartMs
+        if (span >= 5000) {
+            statsText = "video %.1f fps (minta %d, sensor %.1f ms, jeda max %d ms, stab %d, gagal %d, AE %s)".format(
+                statFrames * 1000f / span, actualFps, sensorMs, statMaxGapMs, stabMode, captureFailed, appliedRange,
+            )
+            Log.i("StraikCam", statsText)
+            statFrames = 0; statStartMs = now; statMaxGapMs = 0
+        }
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+            sensorMs = (result.get(android.hardware.camera2.CaptureResult.SENSOR_FRAME_DURATION) ?: 0L) / 1_000_000f
+            stabMode = result.get(android.hardware.camera2.CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE) ?: -1
+        }
+
+        override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
+            captureFailed++
+        }
+    }
 
     private var clockMode = -1 // 0 realtime, 1 uptime, 2 relative to first frame
     private var relativeShiftUs = 0L
@@ -100,6 +153,8 @@ class VideoEngine(
     @SuppressLint("MissingPermission")
     private fun open() {
         clockMode = -1
+        lastFrameMs = SystemClock.elapsedRealtime()
+        lastLogFrameMs = 0L; statStartMs = 0L; statFrames = 0; statMaxGapMs = 0; captureFailed = 0
         val size = support.sizeFor(height) ?: throw IllegalStateException("Resolusi ${height}p tidak didukung")
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -121,6 +176,7 @@ class VideoEngine(
                         buf.limit(info.offset + info.size)
                         buf.get(data)
                         sink.onSample(EncodedSample(data, toRealtimeUs(info.presentationTimeUs), info.flags, isVideo = true))
+                        onFrameOut()
                     }
                     codec.releaseOutputBuffer(index, false)
                 } catch (e: IllegalStateException) {
@@ -206,7 +262,9 @@ class VideoEngine(
                     try {
                         val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                             addTarget(target)
-                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, pickFpsRange(chars))
+                            val range = pickFpsRange(chars)
+                            appliedRange = "${range.lower}-${range.upper}"
+                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
                             // TEMPLATE_RECORD = olahan gambar yang disetel vendor untuk video (sama
                             // dengan kamera bawaan). Pastikan 3A otomatis dan fokus kontinu video.
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -234,7 +292,7 @@ class VideoEngine(
                                 set(CaptureRequest.CONTROL_ZOOM_RATIO, support.zoomRatio)
                             }
                         }
-                        s.setRepeatingRequest(request.build(), null, handler)
+                        s.setRepeatingRequest(request.build(), captureCallback, handler)
                     } catch (e: Exception) {
                         onError("Kamera gagal mulai: ${e.message}")
                     }
