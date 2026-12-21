@@ -174,7 +174,11 @@ class MainActivity : ComponentActivity() {
             setupQualityPickers()
         }
 
-        fpsOptions = listOf(60, 30).filter { it == 30 || support?.supports(height, it) == true }
+        // 60 fps hanya ditawarkan kalau kamera benar-benar memberinya ke aplikasi (rentang AE >= 60).
+        // Samsung A55 misalnya menyimpannya untuk kamera bawaan; tanpa ini tombol 60 diam-diam jatuh ke 30.
+        fpsOptions = listOf(60, 30).filter {
+            it == 30 || (support?.supports(height, it) == true && support?.effectiveFps(it) == it)
+        }
         val fps = VideoPrefs.fps(this).takeIf { it in fpsOptions } ?: 30
         VideoPrefs.setFps(this, fps)
         fillChips(binding.chipsFps, fpsOptions.map { "$it" }, fpsOptions.indexOf(fps)) { pos ->
@@ -238,7 +242,11 @@ class MainActivity : ComponentActivity() {
             binding.qualityHint.text = "Resolusi $name dengan $motion."
             return
         }
-        val trial = if (fps >= 60 && !s.cameraConfirms(height, 60)) " 60 fps masih uji coba di HP ini." else ""
+        val trial = when {
+            fps >= 60 && !s.cameraConfirms(height, 60) -> " 60 fps masih uji coba di HP ini."
+            s.effectiveFps(60) < 60 -> " 60 fps tidak tersedia: kamera HP ini hanya memberi 30 fps ke aplikasi."
+            else -> ""
+        }
         val cap = if (Prefs.preRoll(this)) StandbyService.PRE_ROLL_MAX_BITRATE else Int.MAX_VALUE
         val mbps = s.videoBitrate(height, s.effectiveFps(fps), cap) / 1_000_000
         val source = if (s.stockProfile(height) != null) "ikut kamera bawaan" else "profil bawaan tidak terbaca"
