@@ -76,10 +76,35 @@ class VideoEngine(
     /** Milliseconds since the last encoded frame came out (0 while the camera is not running). */
     fun frameAgeMs(): Long = if (!running || lastFrameMs == 0L) 0L else SystemClock.elapsedRealtime() - lastFrameMs
 
+    /** True from start() until stop()/release(): the camera should be running, even if the system took it away. */
+    @Volatile private var wanted = false
+    private var reopenPending = false
+    private var reopenAttempts = 0
+
     /** Closes and reopens the camera + encoder (used when frames stopped coming). */
-    fun restart() = handler.post {
-        close()
-        try { open() } catch (e: Exception) { close(); onError("Kamera gagal dibuka ulang: ${e.message}") }
+    fun restart() = handler.post { scheduleReopen("tidak ada frame", 0L) }
+
+    /**
+     * The system (or another app with higher priority) can take the camera at any time.
+     * That must not end standby: keep trying to get it back, slowly, until stop()/release().
+     */
+    private fun scheduleReopen(why: String, delayMs: Long = REOPEN_DELAY_MS) {
+        if (!wanted || reopenPending) return
+        reopenPending = true
+        reopenAttempts++
+        statsText = "kamera terputus ($why), mencoba lagi #$reopenAttempts"
+        Log.w("StraikCam", statsText)
+        handler.postDelayed({
+            reopenPending = false
+            if (!wanted) return@postDelayed
+            close()
+            try {
+                open()
+            } catch (e: Exception) {
+                close()
+                scheduleReopen("gagal buka: ${e.message}", minOf(REOPEN_DELAY_MS * reopenAttempts, 15_000L))
+            }
+        }, delayMs)
     }
 
     private fun onFrameOut() {
@@ -87,6 +112,7 @@ class VideoEngine(
         if (lastLogFrameMs != 0L) statMaxGapMs = maxOf(statMaxGapMs, now - lastLogFrameMs)
         lastLogFrameMs = now
         lastFrameMs = now
+        reopenAttempts = 0
         if (statStartMs == 0L) statStartMs = now
         statFrames++
         val span = now - statStartMs
@@ -134,6 +160,7 @@ class VideoEngine(
     }
 
     fun start() = handler.post {
+        wanted = true
         if (running) return@post
         try {
             open()
@@ -143,10 +170,11 @@ class VideoEngine(
         }
     }
 
-    fun stop() = handler.post { close() }
+    fun stop() = handler.post { wanted = false; close() }
 
     fun release() {
-        handler.post { close() }
+        wanted = false
+        handler.post { wanted = false; close() }
         thread.quitSafely()
     }
 
@@ -235,13 +263,13 @@ class VideoEngine(
             override fun onDisconnected(device: CameraDevice) {
                 device.close()
                 camera = null
-                if (running) onError("Kamera dipakai aplikasi lain")
+                if (running) scheduleReopen("dipakai aplikasi lain")
             }
 
             override fun onError(device: CameraDevice, error: Int) {
                 device.close()
                 camera = null
-                if (running) onError("Kamera error (kode $error)")
+                if (running) scheduleReopen("error kode $error")
             }
         }, handler)
     }
@@ -313,6 +341,10 @@ class VideoEngine(
             ?: ranges.filter { it.upper == f }.maxByOrNull { it.lower }
             ?: ranges.filter { it.upper >= f }.minByOrNull { it.upper }
             ?: ranges.maxByOrNull { it.upper } ?: Range(f, f)
+    }
+
+    private companion object {
+        const val REOPEN_DELAY_MS = 3000L
     }
 
     private fun close() {
