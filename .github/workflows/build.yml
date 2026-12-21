@@ -29,16 +29,19 @@ jobs:
           cp -r vosk-model-small-en-us-0.15/* app/src/main/assets/model/
           rm -rf model.zip vosk-model-small-en-us-0.15
 
+      - name: Hitung nomor versi (offset supaya lebih besar dari APK build lokal 0.1.19)
+        run: echo "BUILD_N=$(( ${{ github.run_number }} + 10 ))" >> "$GITHUB_ENV"
+
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk StraikCam-0.1.${{ github.run_number }}.apk
+          GITHUB_RUN_NUMBER="$BUILD_N" ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "StraikCam-0.1.${BUILD_N}.apk"
 
       - name: Publish as release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.${{ github.run_number }}
-          name: Straik Cam 0.1.${{ github.run_number }}
+          tag_name: v0.1.${{ env.BUILD_N }}
+          name: Straik Cam 0.1.${{ env.BUILD_N }}
           prerelease: true
           files: StraikCam-*.apk
